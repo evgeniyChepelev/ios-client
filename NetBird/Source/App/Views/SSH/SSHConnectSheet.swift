@@ -32,7 +32,7 @@ struct SSHConnectRequest: Identifiable {
 
     static var new: SSHConnectRequest {
         SSHConnectRequest(mode: .connect,
-                          title: "New SSH connection",
+                          title: String(localized: "New SSH connection"),
                           fixedHost: nil,
                           initialHost: "",
                           initialPort: SSHDefaults.port,
@@ -42,7 +42,7 @@ struct SSHConnectRequest: Identifiable {
     /// Opened from a peer: the address is the peer's overlay IP.
     static func peer(name: String, ip: String) -> SSHConnectRequest {
         SSHConnectRequest(mode: .connect,
-                          title: "SSH to \(name)",
+                          title: String(localized: "SSH to \(name)"),
                           fixedHost: ip,
                           initialHost: ip,
                           initialPort: SSHDefaults.port,
@@ -53,7 +53,7 @@ struct SSHConnectRequest: Identifiable {
     /// the saved entry is what is being corrected.
     static func edit(_ info: SSHSessionInfo) -> SSHConnectRequest {
         SSHConnectRequest(mode: .edit(info.id),
-                          title: "Edit session",
+                          title: String(localized: "Edit session"),
                           fixedHost: nil,
                           initialHost: info.host,
                           initialPort: info.port,
@@ -61,8 +61,8 @@ struct SSHConnectRequest: Identifiable {
     }
 
     var confirmTitle: String {
-        if case .edit = mode { return "Save" }
-        return "Connect"
+        if case .edit = mode { return String(localized: "Save") }
+        return String(localized: "Connect")
     }
 }
 
@@ -108,7 +108,7 @@ struct SSHConnectSheet: View {
             Form {
                 Section {
                     if request.fixedHost == nil {
-                        field("Host (IP or FQDN)", text: $host, error: hostError, field: .host)
+                        field(String(localized: "Host (IP or FQDN)"), text: $host, error: hostError, field: .host)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
@@ -122,11 +122,11 @@ struct SSHConnectSheet: View {
                         }
                     }
 
-                    field("Username", text: $user, error: userError, field: .user)
+                    field(String(localized: "Username"), text: $user, error: userError, field: .user)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
-                    field("Port", text: $port, error: portError, field: .port)
+                    field(String(localized: "Port"), text: $port, error: portError, field: .port)
                         .keyboardType(.numberPad)
                 }
             }
@@ -174,10 +174,10 @@ struct SSHConnectSheet: View {
         let trimmedHost = (request.fixedHost ?? host).trimmingCharacters(in: .whitespaces)
         let trimmedUser = user.trimmingCharacters(in: .whitespaces)
 
-        hostError = trimmedHost.isEmpty ? "Enter a host" : nil
+        hostError = trimmedHost.isEmpty ? String(localized: "Enter a host") : nil
         // No default to fall back on: the login name is the remote account, and
         // guessing one only produces a confusing auth failure.
-        userError = trimmedUser.isEmpty ? "Enter a username" : nil
+        userError = trimmedUser.isEmpty ? String(localized: "Enter a username") : nil
 
         let resolvedPort = parsePort()
         guard hostError == nil, userError == nil, let resolvedPort else { return }
@@ -197,7 +197,7 @@ struct SSHConnectSheet: View {
             return SSHDefaults.port
         }
         guard value >= 1, value <= SSHDefaults.maxPort else {
-            portError = "Enter a port between 1 and \(SSHDefaults.maxPort)"
+            portError = String(localized: "Enter a port between 1 and 65535")
             return nil
         }
         portError = nil

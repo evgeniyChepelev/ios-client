@@ -150,7 +150,7 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
         self.sessionID = sessionID
         self.registry = registry
         guard let handle = registry.handle(id: sessionID) else {
-            printStatus("Session not found (it may have been closed).")
+            printStatus(String(localized: "Session not found (it may have been closed)."))
             return
         }
         title = handle.target
@@ -175,7 +175,7 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
         pendingSize = (cols, rows)
         flushPendingScripts()
         guard let handle else {
-            printStatus("Session not found (it may have been closed).")
+            printStatus(String(localized: "Session not found (it may have been closed)."))
             return
         }
         startIfIdle(handle: handle, cols: cols, rows: rows)
@@ -262,11 +262,11 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
             Task { @MainActor in
                 guard let self else { return }
                 guard let text = value as? String, !text.isEmpty else {
-                    self.show(toast: "Select text in the terminal first")
+                    self.show(toast: String(localized: "Select text in the terminal first"))
                     return
                 }
                 UIPasteboard.general.string = text
-                self.show(toast: "Copied to clipboard")
+                self.show(toast: String(localized: "Copied to clipboard"))
             }
         }
     }
@@ -275,7 +275,7 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
     /// is honoured when the remote program asked for it.
     func pasteClipboard() {
         guard let text = UIPasteboard.general.string, !text.isEmpty else {
-            show(toast: "Clipboard is empty")
+            show(toast: String(localized: "Clipboard is empty"))
             return
         }
         guard let encoded = try? JSONEncoder().encode(text),
@@ -307,7 +307,7 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
         guard let sessionID, let registry else { return }
         let size = pendingSize
         if !registry.reconnect(id: sessionID, cols: size?.cols, rows: size?.rows) {
-            printStatus("NetBird is not running")
+            printStatus(String(localized: "NetBird is not running"))
         }
     }
 
@@ -333,7 +333,7 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
         case .connecting:
             // A reconnect starts here rather than in the create path, so this
             // is the only notice the user gets for it.
-            if let handle { printStatus("Connecting to \(handle.target) …") }
+            if let handle { printStatus(String(localized: "Connecting to \(handle.target) …")) }
             showsReconnectBar = false
 
         case .connected:
@@ -352,7 +352,7 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
             // Only a rejection is worth a terminal line, since it stays
             // readable in the scrollback afterwards. The plain request needs
             // none: the prompt on screen already says it.
-            if passwordRejected { printStatus("Wrong password") }
+            if passwordRejected { printStatus(String(localized: "Wrong password")) }
             showsHostKeyPrompt = false
             showsPasswordPrompt = true
 
@@ -363,13 +363,13 @@ final class SSHTerminalController: ObservableObject, SSHSessionListener {
             showsHostKeyPrompt = true
 
         case .closed:
-            let text = message.isEmpty ? "Session closed" : "Session closed: \(message)"
+            let text = message.isEmpty ? String(localized: "Session closed") : String(localized: "Session closed: \(message)")
             printStatus(text)
             reconnectMessage = text
             showsReconnectBar = true
 
         case .error:
-            let text = "Error: \(message)"
+            let text = String(localized: "Error: \(message)")
             printStatus(text)
             reconnectMessage = text
             showsReconnectBar = true
@@ -530,7 +530,7 @@ private struct SSHPasswordPrompt: View {
                     // The title says what is being asked, so this line only has
                     // to name the target. A rejection replaces it, because the
                     // reason matters more than repeating the target.
-                    Text(rejected ? "The password was rejected. Try again." : target)
+                    Text(rejected ? String(localized: "The password was rejected. Try again.") : target)
                 }
             }
             .navigationTitle("Password required")
