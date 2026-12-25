@@ -107,13 +107,18 @@ class ViewModel: ObservableObject {
     // Debug
     @Published var traceLogsEnabled: Bool {
         didSet {
+            let logLevel = traceLogsEnabled ? "TRACE" : "INFO"
+            UserDefaults.standard.set(logLevel, forKey: "logLevel")
+            UserDefaults.standard.synchronize()
+            // Turning trace on reaches a running tunnel at once. Anything else waits for
+            // the next connect, which is what the alert says.
+            if traceLogsEnabled && networkExtensionAdapter.enableTraceLogs() {
+                return
+            }
             self.showLogLevelChangedAlert = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                 self.showLogLevelChangedAlert = false
             }
-            let logLevel = traceLogsEnabled ? "TRACE" : "INFO"
-            UserDefaults.standard.set(logLevel, forKey: "logLevel")
-            UserDefaults.standard.synchronize()
         }
     }
 
@@ -134,6 +139,7 @@ class ViewModel: ObservableObject {
     @Published var forceRelayConnection = true
     @Published var showForceRelayAlert = false
     @Published var disableIPv6 = false
+    @Published var remoteJobsAllowed = false
     @Published var connectOnDemand = false
     @Published var showOnDemandAlert = false
     @Published var showOnDemandConflictAlert = false
@@ -286,6 +292,13 @@ class ViewModel: ObservableObject {
                 !self.isValidSetupKey(setupKey)
             }
             .assign(to: &$showInvalidSetupKeyHint)
+
+        // Views read the adapter's login state through this model, and @Published on a
+        // class reference fires only when the reference changes. Without this, the login
+        // page waits for an unrelated change here, often the 10 s status poll.
+        networkExtensionAdapter.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
     }
 
     /// Stops long-lived monitors and removes the VPN status observer.
@@ -578,6 +591,10 @@ class ViewModel: ObservableObject {
             connectPressed = false
             disconnectPressed = false
             newState = .connected
+        case .reasserting:
+            connectPressed = false
+            disconnectPressed = false
+            newState = .connecting
         case .connecting:
             // A connecting extension after a disconnect request represents an On Demand
             // reconnect, so the stale disconnect intent must no longer override it.
@@ -625,7 +642,8 @@ class ViewModel: ObservableObject {
         case .connected:
             extensionStateText = isInternetConnected ? "Connected" : "Offline"
         case .connecting:
-            extensionStateText = "Connecting..."
+            extensionStateText = managementStatus == .noNetwork ? "No network" :
+                (extensionState == .reasserting ? "Reconnecting..." : "Connecting...")
         case .disconnecting:
             extensionStateText = "Disconnecting..."
         case .disconnected:
@@ -651,6 +669,10 @@ class ViewModel: ObservableObject {
         userDefaults?.set(statusString, forKey: GlobalConstants.keyWidgetVPNStatus)
         userDefaults?.set(ip, forKey: GlobalConstants.keyWidgetIP)
         userDefaults?.set(fqdn, forKey: GlobalConstants.keyWidgetFQDN)
+        reloadWidgets()
+    }
+
+    private func reloadWidgets() {
         WidgetCenter.shared.reloadAllTimelines()
         if #available(iOS 18.0, *) {
             ControlCenter.shared.reloadControls(ofKind: "io.netbird.vpn.control")
@@ -747,8 +769,8 @@ class ViewModel: ObservableObject {
 
     /// Applies a newly loaded extension status and updates dependent UI state.
     /// - Parameter status: The current status reported by Network Extension.
-    private func applyExtensionStatus(_ status: NEVPNStatus) {
-        let knownStatuses: Set<NEVPNStatus> = [.connected, .disconnected, .connecting, .disconnecting]
+    func applyExtensionStatus(_ status: NEVPNStatus) {
+        let knownStatuses: Set<NEVPNStatus> = [.connected, .disconnected, .connecting, .reasserting, .disconnecting]
         guard knownStatuses.contains(status) else { return }
 
         let priorState = extensionState
@@ -873,7 +895,7 @@ class ViewModel: ObservableObject {
         guard !mdmRestrictions.mdm.managesManagementURL,
               !mdmRestrictions.features.disableUpdateSettings else {
             AppLogger.shared.log("MDM: refusing to reset for a server change while the server is managed")
-            settingsRejectedMessage = "The server for this device is set by your organization."
+            settingsRejectedMessage = String(localized: "The server for this device is set by your organization.")
             showSettingsRejectedAlert = true
             return
         }
@@ -970,7 +992,7 @@ class ViewModel: ObservableObject {
             settingsRejectedMessage = managed
         } else {
             settingsRejectedMessage = reason.isEmpty
-                ? "The setting could not be saved."
+                ? String(localized: "The setting could not be saved.")
                 : reason
         }
         showSettingsRejectedAlert = true
@@ -1004,6 +1026,8 @@ class ViewModel: ObservableObject {
         // getters return the enforced value once a key is managed, so re-read
         // them here rather than waiting for the next onAppear.
         loadRosenpassSettings()
+        loadIPv6Settings()
+        forceRelayConnection = getForcedRelayConnectionEnabled()
         presharedKeySecure = configProvider.hasPreSharedKey
     }
 
@@ -1153,6 +1177,12 @@ class ViewModel: ObservableObject {
     }
     
     func setDisableIPv6(disabled: Bool) {
+        // The getter returns the policy value once the key is managed;
+        // committing it would overwrite the user's own choice in the profile.
+        guard !disableIPv6Managed else { return }
+        // A refresh or a rollback also fires the iOS onChange; committing then
+        // would flush unrelated staged preferences without a user action.
+        guard disabled != configProvider.disableIPv6 else { return }
         let previous = self.disableIPv6
         self.disableIPv6 = disabled
         configProvider.disableIPv6 = disabled
@@ -1167,14 +1197,72 @@ class ViewModel: ObservableObject {
         self.disableIPv6 = configProvider.disableIPv6
     }
 
+    private var disableIPv6Managed: Bool {
+        mdmRestrictions.mdm.disableIPv6 || mdmRestrictions.features.disableUpdateSettings
+    }
+
+    /// Whether the policy owns the remote-jobs toggle, by managing it
+    /// directly or by forbidding settings edits at all. Mirrors the lock the
+    /// iOS and tvOS toggles apply, so the backstop cannot disagree with the
+    /// control the user sees.
+    private var remoteJobsForbiddenByPolicy: Bool {
+        mdmRestrictions.mdm.remoteJobsAllowed || mdmRestrictions.features.disableUpdateSettings
+    }
+
+    func setRemoteJobsAllowed(allowed: Bool) {
+        // The snapshot can be up to a poll behind a policy pushed from
+        // another process, and on tvOS commit() always reports success, so
+        // the enforced value has to be re-read before it is trusted.
+        refreshMDMRestrictions()
+        guard !remoteJobsForbiddenByPolicy else {
+            AppLogger.shared.log("MDM: refusing to change remote debug bundles while the setting is managed")
+            self.remoteJobsAllowed = configProvider.remoteJobsAllowed
+            settingsRejectedMessage = String(localized: "This setting is managed by your organization and cannot be changed.")
+            showSettingsRejectedAlert = true
+            return
+        }
+        let previous = self.remoteJobsAllowed
+        self.remoteJobsAllowed = allowed
+        configProvider.remoteJobsAllowed = allowed
+        if !commitSettings() {
+            self.remoteJobsAllowed = previous
+            configProvider.remoteJobsAllowed = previous
+        }
+    }
+
+    func loadRemoteJobsSettings() {
+        self.remoteJobsAllowed = configProvider.remoteJobsAllowed
+    }
+
     func setForcedRelayConnection(isEnabled: Bool) {
+        // A policy-held value is shown, not chosen: refreshing the locked
+        // switch would otherwise store it as the user's own choice.
+        guard !forceRelayManaged else { return }
+        // Lifting the policy puts the stored choice back on the switch; that
+        // is not a new choice and needs no reconnect.
+        guard isEnabled != storedForceRelayChoice() else { return }
         let userDefaults = UserDefaults(suiteName: GlobalConstants.userPreferencesSuiteName)
         userDefaults?.set(isEnabled, forKey: GlobalConstants.keyForceRelayConnection)
         self.forceRelayConnection = isEnabled
         self.showForceRelayAlert = true
     }
     
+    private var forceRelayManaged: Bool {
+        mdmRestrictions.mdm.forceRelay || mdmRestrictions.features.disableUpdateSettings
+    }
+
     func getForcedRelayConnectionEnabled() -> Bool {
+        #if os(iOS)
+        if mdmRestrictions.mdm.forceRelay {
+            return configProvider.enforcedForceRelay
+        }
+        #endif
+        // The tvOS tunnel never receives the policy, so the device's own
+        // setting is the one in effect there.
+        return storedForceRelayChoice()
+    }
+
+    private func storedForceRelayChoice() -> Bool {
         let userDefaults = UserDefaults(suiteName: GlobalConstants.userPreferencesSuiteName)
         #if os(iOS)
         userDefaults?.register(defaults: [GlobalConstants.keyForceRelayConnection: true])
@@ -1213,6 +1301,13 @@ class ViewModel: ObservableObject {
         networkExtensionAdapter.setOnDemandEnabled(isEnabled) { [weak self] result in
             switch result {
             case .applied, .deferred:
+                #if os(iOS)
+                // The widget opens the app to disconnect while On Demand is armed,
+                // and reads that from the VPN profile only when it redraws.
+                DispatchQueue.main.async {
+                    self?.reloadWidgets()
+                }
+                #endif
                 completion?(true)
             case .failed(let error):
                 AppLogger.shared.log("On Demand change to \(isEnabled) failed (\(error?.localizedDescription ?? "unknown error")), reverting to \(previous)")
@@ -1313,7 +1408,7 @@ class ViewModel: ObservableObject {
         guard !mdmRestrictions.mdm.managesManagementURL,
               !mdmRestrictions.features.disableUpdateSettings else {
             AppLogger.shared.log("MDM: refusing a server change while the management URL is managed")
-            settingsRejectedMessage = "The server for this device is set by your organization."
+            settingsRejectedMessage = String(localized: "The server for this device is set by your organization.")
             showSettingsRejectedAlert = true
             return
         }
@@ -1409,8 +1504,8 @@ class ViewModel: ObservableObject {
             center.removeDeliveredNotifications(withIdentifiers: [GlobalConstants.notificationLoginRequired])
 
             let content = UNMutableNotificationContent()
-            content.title = NSLocalizedString("notification_login_required_title", value: "VPN Disconnected", comment: "")
-            content.body = NSLocalizedString("notification_login_required_body", value: "Re-authentication required. Tap to log in and restore your VPN connection.", comment: "")
+            content.title = String(localized: "VPN Disconnected")
+            content.body = String(localized: "Re-authentication required. Tap to log in and restore your VPN connection.")
             content.sound = .default
 
             let request = UNNotificationRequest(
@@ -1498,12 +1593,12 @@ class ViewModel: ObservableObject {
         #if os(iOS)
         guard let configPath = Preferences.configFile(),
               let statePath = Preferences.stateFile() else {
-            return .error(message: "Configuration not available")
+            return .error(message: String(localized: "Configuration not available"))
         }
         let cacheDir = Preferences.cacheDirectory()
         let logPath = AppLogger.getGoLogFileURL()?.path ?? ""
         guard let client = NetBirdSDKNewClient(configPath, statePath, cacheDir, logPath, Device.getName(), Device.getOsVersion(), Device.getOsName(), nil, nil) else {
-            return .error(message: "Failed to initialize client")
+            return .error(message: String(localized: "Failed to initialize client"))
         }
         var sdkError: NSError?
         let key = client.debugBundle(anonymize, anonymizeLevel: NetBirdSDKAnonymizeLevelDefault, error: &sdkError)
@@ -1512,7 +1607,22 @@ class ViewModel: ObservableObject {
         }
         return .done(key: key)
         #else
-        return .error(message: "Not supported on this platform")
+        return .error(message: String(localized: "Not supported on this platform"))
         #endif
+    }
+}
+
+extension ViewModel {
+    var localizedExtensionStateText: String {
+        switch extensionStateText {
+        case "Connected": return String(localized: "vpn.status.connected", defaultValue: "Connected")
+        case "Offline": return String(localized: "Offline")
+        case "No network": return String(localized: "No network")
+        case "Reconnecting...": return String(localized: "Reconnecting...")
+        case "Connecting...": return String(localized: "Connecting...")
+        case "Disconnecting...": return String(localized: "Disconnecting...")
+        case "Disconnected": return String(localized: "vpn.status.disconnected", defaultValue: "Disconnected")
+        default: return extensionStateText
+        }
     }
 }

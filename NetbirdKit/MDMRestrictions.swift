@@ -34,6 +34,9 @@ struct MDMRestrictions: Equatable {
         var disableMetricsCollection: Bool = false
         var splitTunnelMode: Bool = false
         var splitTunnelApps: Bool = false
+        var remoteJobsAllowed: Bool = false
+        var disableIPv6: Bool = false
+        var forceRelay: Bool = false
         /// Tri-state, like `allowServerSSH`: nil means the key is not managed,
         /// and an explicit false means the section is allowed - only true
         /// hides it.
@@ -86,7 +89,8 @@ extension MDMRestrictions.Fields: Decodable {
              rosenpassPermissive, disableClientRoutes, disableServerRoutes,
              allowServerSSH, disableAutoConnect, disableAutostart, blockInbound,
              disableMetricsCollection, splitTunnelMode, splitTunnelApps,
-             disableAdvancedView
+             disableAdvancedView, disableIPv6, forceRelay
+        case remoteJobsAllowed = "allowRemoteJobs"
     }
 
     init(from decoder: Decoder) throws {
@@ -109,6 +113,9 @@ extension MDMRestrictions.Fields: Decodable {
         disableMetricsCollection = try flag(.disableMetricsCollection)
         splitTunnelMode = try flag(.splitTunnelMode)
         splitTunnelApps = try flag(.splitTunnelApps)
+        remoteJobsAllowed = try flag(.remoteJobsAllowed)
+        disableIPv6 = try flag(.disableIPv6)
+        forceRelay = try flag(.forceRelay)
         // Tri-state: absent and JSON null both mean "not managed".
         disableAdvancedView = try c.decodeIfPresent(Bool.self, forKey: .disableAdvancedView)
     }
@@ -178,7 +185,7 @@ extension MDMRestrictions {
 
     /// One wording for a policy refusal, so the app cannot drift into several
     /// phrasings of the same condition.
-    static let managedSettingMessage = "This setting is managed by your organization and cannot be changed."
+    static let managedSettingMessage = String(localized: "This setting is managed by your organization and cannot be changed.")
 
     /// Turns a rejected commit into something the user can act on.
     ///
